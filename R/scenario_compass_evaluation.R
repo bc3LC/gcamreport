@@ -111,11 +111,13 @@ scenariocompass_checker <- function(report,
   if (grepl('Europe', GCAM_version)) {
     gcam_regions <- get(paste('iso_to_gcam',GCAM_version,sep='_'),
                         envir = asNamespace("gcamreport")) %>%
-      dplyr::select(region = iso, GCAM_region = GCAMEU_region)
+      dplyr::select(region = iso, GCAM_region = GCAMEU_region) %>%
+      rbind(c('world','World'))
   } else {
     gcam_regions <- get(paste('iso_to_gcam',GCAM_version,sep='_'),
                         envir = asNamespace("gcamreport")) %>%
-      dplyr::select(region = iso, GCAM_region)
+      dplyr::select(region = iso, GCAM_region) %>%
+      rbind(c('world','World'))
   }
 
   # load scenariocompass reference data
@@ -242,12 +244,13 @@ scenariocompass_checker <- function(report,
     dplyr::filter(!(is.na(lower) & is.na(upper))) %>%
 
     # STEP 4: aggregate GCAM regions =============================================
-  dplyr::left_join(gcam_regions, by = 'region') %>%  # only "ant" (small), "rom" (=rou),
+  dplyr::left_join(gcam_regions, by = 'region') %>%
+    # only "ant" (small), "rom" (=rou),
     # "chi"(small), "scg" (=srb+mne),
     # "pci" (small), do not have a pair
     dplyr::summarise(lower = sum(lower),
-              upper = sum(upper),
-              .by = c(criterion, variable, year, reference_data, evaluation_outcome, unit, GCAM_region)) %>%
+                     upper = sum(upper),
+                     .by = c(criterion, variable, year, reference_data, evaluation_outcome, unit, GCAM_region)) %>%
     dplyr::rename(region = GCAM_region)
 
 
@@ -301,18 +304,26 @@ evaluate_outcome <- function(data) {
     dplyr::mutate(
       outcome = dplyr::case_when(
         # if no value exists, it's not assigned
-        is.na(value) ~ "not_assigned",
+        # check MEDIUM: only evaluate if both columns exist
+        (if (all(c("lower_medium", "upper_medium") %in% names(dplyr::pick(dplyr::everything())))) {
+          (!is.na(lower_medium) | !is.na(upper_medium)) &
+            value >= dplyr::coalesce(lower_medium, -Inf) &
+            value <= dplyr::coalesce(upper_medium, Inf)
+        } else {
+          FALSE
+        }) ~ "medium",
 
-        # check MEDIUM: At least one bound must exist, AND value must be within bounds
-        (!is.na(lower_medium) | !is.na(upper_medium)) &
-          value >= dplyr::coalesce(lower_medium, -Inf) & value <= dplyr::coalesce(upper_medium, Inf) ~ "medium",
-
-        # check HIGH: At least one bound must exist, AND value must be within bounds
-        (!is.na(lower_high) | !is.na(upper_high)) &
-          value >= dplyr::coalesce(lower_high, -Inf) & value <= dplyr::coalesce(upper_high, Inf) ~ "high",
+        # check HIGH: only evaluate if both columns exist
+        (if (all(c("lower_high", "upper_high") %in% names(dplyr::pick(dplyr::everything())))) {
+          (!is.na(lower_high) | !is.na(upper_high)) &
+            value >= dplyr::coalesce(lower_high, -Inf) &
+            value <= dplyr::coalesce(upper_high, Inf)
+        } else {
+          FALSE
+        }) ~ "high",
 
         # if it fails all defined brackets, it fails
-        TRUE ~ "failed"
+        .default = "failed"
       )
     )
 }
