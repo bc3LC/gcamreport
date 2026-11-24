@@ -17,6 +17,8 @@ do_mount_tree(df, column_names, current_column = 1, selec = TRUE, iid = NULL)
 nested list
 }
 \description{
-Recursive function to create a nested list from a dataframe.
+Recursive function to create a nested list from a dataframe. Rows with NA in
+the current column skip that level, so their children hang directly from the
+parent node.
 }
 \keyword{internal}

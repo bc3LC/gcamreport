@@ -137,7 +137,7 @@ update_user_choices_plot <- function(selected_scen, selected_years,
   basic_vars <- 0
   # if it's the first time loading regions and there is a sidebarItem expanded different than regions, choose all possible regions
   if (firstReg && ((!is.null(sidebarItemExpanded) && sidebarItemExpanded != "Regions") || is.null(sidebarItemExpanded))) {
-    sel_reg_ini <- get(paste('reg_cont',GCAM_version,sep='_'), envir = asNamespace("gcamreport"))[['region']]
+    sel_reg_ini <- get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport"))[['region']]
     basic_reg <- 1
   }
 
@@ -202,8 +202,8 @@ update_user_choices_plot <- function(selected_scen, selected_years,
 #' @importFrom magrittr %>%
 #' @export
 reset_first_load <- function() {
-  reg_cont <- get(paste('reg_cont',GCAM_version,sep='_'), envir = asNamespace("gcamreport"))
-  tree_reg <<- do_mount_tree(reg_cont, names(reg_cont), selec = TRUE)
+  reg_agg <- do_reshape_regions(get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport")))
+  tree_reg <<- do_mount_tree(reg_agg, names(reg_agg), selec = TRUE)
   cols.global <<- unique(sdata[, grepl("col", names(sdata))])
   tree_vars <<- do_mount_tree(cols.global, names(cols.global), selec = TRUE)
   firstLoad <<- TRUE
@@ -264,9 +264,54 @@ do_data_sample <- function(sdata, sel_scen, sel_years, sel_cols, sel_vars, sel_r
 
 
 
+#' do_reshape_regions
+#'
+#' Reshape the wide region aggregation dataset (GCAM_region, R5, R9, R10, Other)
+#' into a long dataframe with one row per GCAM_region and aggregation, so it can
+#' be used to build the tree with do_mount_tree.
+#' @param df dataset with a GCAM_region column and one column per aggregation
+#' @param agg_columns aggregation columns to include in the tree
+#' @keywords internal
+#' @importFrom magrittr %>%
+#' @return dataframe with columns aggregation, aggregation_name and GCAM_region
+#' @export
+do_reshape_regions <- function(df, agg_columns = setdiff(colnames(df), 'GCAM_region')) {
+
+  df_long <- df %>%
+    tidyr::pivot_longer(
+      cols = dplyr::all_of(agg_columns),
+      names_to = "aggregation",
+      values_to = "aggregation_name",
+      values_drop_na = TRUE
+    ) %>%
+    dplyr::select(aggregation, aggregation_name, GCAM_region) %>%
+    as.data.frame()
+
+  # add World without considering an extra level
+  df_long <- rbind(
+    df_long,
+    data.frame(
+      aggregation = "World",
+      aggregation_name = NA_character_,
+      GCAM_region = unique(df$GCAM_region)
+    )
+  )
+
+  # order of the groups in the tree: R5, R9, R10, World, Other
+  group_order <- c(setdiff(agg_columns, "Other"), "World", "Other")
+  df_long <- df_long[order(match(df_long$aggregation, group_order)), ]
+  rownames(df_long) <- NULL
+
+  unique(df_long)
+
+}
+
+
 #' do_mount_tree
 #'
-#' Recursive function to create a nested list from a dataframe.
+#' Recursive function to create a nested list from a dataframe. Rows with NA in
+#' the current column skip that level, so their children hang directly from the
+#' parent node.
 #' @param df dataset
 #' @param column_names names of the columns of the original dataset
 #' @param current_column number of the current column
@@ -277,19 +322,31 @@ do_data_sample <- function(sdata, sel_scen, sel_years, sel_cols, sel_vars, sel_r
 do_mount_tree <- function(df, column_names, current_column = 1, selec = TRUE, iid = NULL) {
 
   if (current_column > length(column_names)) {
-    # base case: if there are no more rows, return an empty list
+    # base case: if there are no more columns, return an empty string
     return("")
   }
+
+  # rows without value in the current column skip this level
+  skipped_df <- df[is.na(df[[column_names[current_column]]]), ]
 
   # filter the data frame to include only rows with the current level
   filtered_df <- df[!is.na(df[[column_names[current_column]]]), ]
 
-  if (nrow(filtered_df) == 0) {
-    # base case: if there are no more rows, return an empty list
+  if (nrow(filtered_df) == 0 && nrow(skipped_df) == 0) {
+    # base case: if there are no more rows, return an empty string
     return("")
   } else {
     # create a list for the current level
     current_list <- list()
+
+    # rows that skip this level: their children are added directly to the
+    # current level, keeping the same parent id
+    if (nrow(skipped_df) > 0) {
+      skipped_list <- do_mount_tree(skipped_df, column_names, current_column = current_column + 1, selec, iid)
+      if (is.list(skipped_list)) {
+        current_list <- c(current_list, skipped_list)
+      }
+    }
 
     # loop over the unique values in the current column
     for (value in unique(filtered_df[[column_names[current_column]]])) {
@@ -304,21 +361,21 @@ do_mount_tree <- function(df, column_names, current_column = 1, selec = TRUE, ii
 
       # add the nested list to the current level with the appropriate attributes
       current_list[[value]] <- structure(next_list,
-        sttype = "basic",
-        stopened = FALSE,
-        sticon = "glyphicon glyphicon-plus",
-        stselected = selec,
-        my_id = tmp_id
+                                         sttype = "basic",
+                                         stopened = FALSE,
+                                         sticon = "glyphicon glyphicon-plus",
+                                         stselected = selec,
+                                         my_id = tmp_id
       )
     }
 
     # add the current level to the list with the appropriate attributes
     structure(current_list,
-      sttype = "basic",
-      stopened = FALSE,
-      sticon = "glyphicon glyphicon-plus",
-      stselected = selec,
-      my_id = tmp_id
+              sttype = "basic",
+              stopened = FALSE,
+              sticon = "glyphicon glyphicon-plus",
+              stselected = selec,
+              my_id = iid
     )
   }
 }
@@ -341,7 +398,7 @@ do_unmount_tree <- function(base_tree, type) {
     # transform dataset to list of items with delimiter |
     ll <- rrapply::rrapply(
       base_tree,
-      classes = "numeric",
+      classes = "ANY",
       how = "flatten",
       options = list(namesep = "|", simplify = FALSE)
     )
@@ -353,11 +410,18 @@ do_unmount_tree <- function(base_tree, type) {
       if (type == "variables") {
         paste(split_string[2:length(split_string)], collapse = "|")
       } else if (type == "regions") {
+        # the last element is always the GCAM_region (leaf of the tree)
         split_string <- strsplit(x, "\\|")[[1]][length(split_string)]
         split_string <- na.omit(split_string)
       }
     }
     extracted_list <- c(unlist(lapply(ll, extract_string)))
+
+    # a GCAM_region now appears under several groups (R5, R10, Other),
+    # so remove duplicates
+    if (type == "regions") {
+      extracted_list <- unique(extracted_list)
+    }
 
     return(extracted_list)
   }
