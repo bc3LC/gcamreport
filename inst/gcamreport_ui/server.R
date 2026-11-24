@@ -19,13 +19,13 @@ server <- function(input, output, session) {
 
   ## -- select all/none regions
   observeEvent(input$select_all_regions, {
-    reg_agg <- get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport"))
+    reg_agg <- do_reshape_regions(get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport")))
     tree_reg <<- do_mount_tree(reg_agg, names(reg_agg), selec = TRUE)
     updateTree(session = getDefaultReactiveDomain(), treeId = "tree_regions", data = tree_reg)
     noReg <<- FALSE
   })
   observeEvent(input$select_none_regions, {
-    reg_agg <- get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport"))
+    reg_agg <- do_reshape_regions(get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport")))
     tree_reg <<- do_mount_tree(reg_agg, names(reg_agg), selec = FALSE)
     updateTree(session = getDefaultReactiveDomain(), treeId = "tree_regions", data = tree_reg)
     noReg <<- TRUE

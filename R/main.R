@@ -1063,7 +1063,7 @@ launch_gcamreport_ui <- function(data_path = NULL, data = NULL,
   cols.global <<- unique(sdata[, grepl("col", names(sdata))])
   tree_vars <<- do_mount_tree(cols.global, names(cols.global), selec = TRUE)
 
-  reg_agg <- get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport"))
+  reg_agg <- do_reshape_regions(get(paste('reg_agg',GCAM_version,sep='_'), envir = asNamespace("gcamreport")))
   tree_reg <<- do_mount_tree(reg_agg, names(reg_agg), selec = TRUE)
 
   # save a list of all variables
