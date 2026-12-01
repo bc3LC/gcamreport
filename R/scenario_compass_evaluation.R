@@ -86,6 +86,23 @@ scenariocompass_checker <- function(report,
     ), by = req_cols]
     # join to "base" report
     report <- left_join_error_no_match(report, report_2020, by = req_cols)
+    # and long version
+    report_2020_long <- report_2020[, .(
+      Model, Scenario, Region, Variable, Unit,
+      year  = 2020,
+      value = `2020`
+    )]
+
+    report_long <- rbindlist(list(report_long, report_2020_long), use.names = TRUE)[
+      , `:=`(
+        year_num = as.integer(year),
+        year     = as.character(year))]
+    setorder(report_long, Model, Scenario, Region, Variable, Unit, year, year_num)
+  } else {
+    report_long <- report_long[, `:=`(
+        year_num = as.integer(year),
+        year     = as.character(year))]
+    setorder(report_long, Model, Scenario, Region, Variable, Unit, year, year_num)
   }
 
   # store the reported years
@@ -111,11 +128,13 @@ scenariocompass_checker <- function(report,
   if (grepl('Europe', GCAM_version)) {
     gcam_regions <- get(paste('iso_to_gcam',GCAM_version,sep='_'),
                         envir = asNamespace("gcamreport")) %>%
-      dplyr::select(region = iso, GCAM_region = GCAMEU_region)
+      dplyr::select(region = iso, GCAM_region = GCAMEU_region) %>%
+      rbind(c('world','World'))
   } else {
     gcam_regions <- get(paste('iso_to_gcam',GCAM_version,sep='_'),
                         envir = asNamespace("gcamreport")) %>%
-      dplyr::select(region = iso, GCAM_region)
+      dplyr::select(region = iso, GCAM_region) %>%
+      rbind(c('world','World'))
   }
 
   # load scenariocompass reference data
@@ -181,7 +200,7 @@ scenariocompass_checker <- function(report,
     # expand the comma-separated years into multiple rows
     tidyr::separate_rows(year, sep = ",\\s*") %>%
     dplyr::mutate(year = dplyr::na_if(trimws(year), ""),
-           year = as.numeric(year)) %>%
+                  year = as.numeric(year)) %>%
 
     # expand the NA (empty) rows to all report available years
     dplyr::mutate(year = purrr::map(year, ~ if(is.na(.x)) all_report_years else .x)) %>%
@@ -242,32 +261,87 @@ scenariocompass_checker <- function(report,
     dplyr::filter(!(is.na(lower) & is.na(upper))) %>%
 
     # STEP 4: aggregate GCAM regions =============================================
-  dplyr::left_join(gcam_regions, by = 'region') %>%  # only "ant" (small), "rom" (=rou),
+  dplyr::left_join(gcam_regions, by = 'region') %>%
+    # only "ant" (small), "rom" (=rou),
     # "chi"(small), "scg" (=srb+mne),
     # "pci" (small), do not have a pair
     dplyr::summarise(lower = sum(lower),
-              upper = sum(upper),
-              .by = c(criterion, variable, year, reference_data, evaluation_outcome, unit, GCAM_region)) %>%
+                     upper = sum(upper),
+                     .by = c(criterion, variable, year, reference_data, evaluation_outcome, unit, GCAM_region)) %>%
     dplyr::rename(region = GCAM_region)
 
 
+  # STEP 5: consider cumulative values =======================================================
+  criteria_cumm <- scenarioevaluationcriteria::load_criteria(c('criteria-thresholds')) %>%
+    # remove the cumulative variables
+    dplyr::filter(grepl('cumulative',year)) %>%
+    # STEP 5.0: update evaluation_outcome and variables' names =====================
+    dplyr::mutate(evaluation_outcome = dplyr::if_else(evaluation_outcome == 'failed', 'medium', evaluation_outcome)) %>%
+    dplyr::mutate(variable = dplyr::if_else(variable == 'Carbon Capture|Geological Storage, Carbon Capture',
+                                            'Carbon Capture|Geological Storage', variable)) %>%
+
+    # STEP 5.1: expand years =======================================================
+    dplyr::mutate(year = as.character(year)) %>%
+    dplyr::filter(stringr::str_detect(year, "^cumulative\\[\\d{4}-\\d{4}\\]$")) %>%
+    dplyr::mutate(
+      start_year = as.integer(stringr::str_match(year, "\\[(\\d{4})-(\\d{4})\\]")[, 2]),
+      end_year   = as.integer(stringr::str_match(year, "\\[(\\d{4})-(\\d{4})\\]")[, 3])
+    ) %>%
+
+    # STEP 5.2: expand regions =====================================================
+    # expand comma-separated regions into multiple rows
+    tidyr::separate_rows(region, sep = ",\\s*") %>%
+    dplyr::mutate(region = trimws(region)) %>%
+
+    # replace "All Countries" with the full vector of ISO codes
+    dplyr::mutate(region = purrr::map(
+      region,
+      ~ if(tolower(.x) == "all countries") all_iso else .x
+    )) %>%
+    tidyr::unnest(region)
+
+
+
+  # STEP 6: combine all criteria ===============================================
   criteria_full <- rbind(
     criteria %>%
       dplyr::filter(unit != 'dimensionless'),
-    criteria_dimless
+    criteria_dimless,
+    criteria_cumm %>% dplyr::select(colnames(criteria))
   ) %>%
     # select only regions available in the `report`
     dplyr::filter(region %in% unique(report$Region))
 
+
+  # STEP 7: compute cumulative reporting and aggregate =========================
+  report_cum <- report_long %>%
+    dplyr::select(-year) %>%
+    dplyr::inner_join(
+      criteria_cumm,
+      by = c("Variable" = "variable", "Region" = "region"),
+      relationship = "many-to-many"
+    ) %>%
+    dplyr::group_by(Model, Scenario, Region, Variable, Unit, year, start_year, end_year) %>%
+    dplyr::summarise(
+      value = calc_cumulative(year_num, value, start_year[1], end_year[1]),
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(Unit = stringr::str_remove(Unit, "/yr$|/year$")) %>%
+    dplyr::select(Model, Scenario, Region, Variable, Unit, year, value)
+
+  report_all <- dplyr::bind_rows(
+    report_long %>% dplyr::select(-year_num),
+    report_cum
+  )
+
+  # STEP 8: evaluate ===========================================================
   scencompass_checker <- criteria_full %>%
     tidyr::pivot_wider(
       names_from = evaluation_outcome,
       values_from = c(lower, upper)) %>%
-    dplyr::left_join(report %>%
-                tidyr::pivot_longer(cols = matches("^\\d{4}$"), names_to = 'year', values_to = 'value') %>%
-                dplyr::mutate(year = as.integer(year)),
-              by = c('variable' = 'Variable', 'unit' = 'Unit', 'region' = 'Region', 'year'),
-              relationship = "many-to-many") %>% # in case there are multiple scenarios
+    dplyr::left_join(report_all,
+                     by = c('variable' = 'Variable', 'unit' = 'Unit', 'region' = 'Region', 'year'),
+                     relationship = "many-to-many") %>% # in case there are multiple scenarios
     # evaluate the outcome
     evaluate_outcome(.) %>%
     # clean
@@ -301,18 +375,59 @@ evaluate_outcome <- function(data) {
     dplyr::mutate(
       outcome = dplyr::case_when(
         # if no value exists, it's not assigned
-        is.na(value) ~ "not_assigned",
+        # check MEDIUM: only evaluate if both columns exist
+        (if (all(c("lower_medium", "upper_medium") %in% names(dplyr::pick(dplyr::everything())))) {
+          (!is.na(lower_medium) | !is.na(upper_medium)) &
+            value >= dplyr::coalesce(lower_medium, -Inf) &
+            value <= dplyr::coalesce(upper_medium, Inf)
+        } else {
+          FALSE
+        }) ~ "medium",
 
-        # check MEDIUM: At least one bound must exist, AND value must be within bounds
-        (!is.na(lower_medium) | !is.na(upper_medium)) &
-          value >= dplyr::coalesce(lower_medium, -Inf) & value <= dplyr::coalesce(upper_medium, Inf) ~ "medium",
-
-        # check HIGH: At least one bound must exist, AND value must be within bounds
-        (!is.na(lower_high) | !is.na(upper_high)) &
-          value >= dplyr::coalesce(lower_high, -Inf) & value <= dplyr::coalesce(upper_high, Inf) ~ "high",
+        # check HIGH: only evaluate if both columns exist
+        (if (all(c("lower_high", "upper_high") %in% names(dplyr::pick(dplyr::everything())))) {
+          (!is.na(lower_high) | !is.na(upper_high)) &
+            value >= dplyr::coalesce(lower_high, -Inf) &
+            value <= dplyr::coalesce(upper_high, Inf)
+        } else {
+          FALSE
+        }) ~ "high",
 
         # if it fails all defined brackets, it fails
-        TRUE ~ "failed"
+        .default = "failed"
       )
     )
 }
+
+
+#' calc_cumulative
+#'
+#' Auxiliary function to compute the cumulative value over a target year range
+#' using linear interpolation and trapezoidal integration (as pyam's cumulative
+#' method).
+#' @param years numeric vector of available reporting years.
+#' @param values numeric vector of annual values corresponding to `years`.
+#' @param start_year numeric or integer start year of the cumulative period.
+#' @param end_year numeric or integer end year of the cumulative period.
+#' @return numeric scalar with the cumulative value over `[start_year, end_year]`,
+#' or `NA_real_` if there are fewer than two non-NA points or the series does not cover
+#' the full range.
+#' @keywords internal, sci
+calc_cumulative <- function(years, values, start_year, end_year) {
+  ok <- !is.na(years) & !is.na(values)
+  years <- years[ok]
+  values <- values[ok]
+
+  # return NA if the series does not cover the full [start_year, end_year] window
+  if (length(years) < 2 || min(years) > start_year || max(years) < end_year) {
+    return(NA_real_)
+  }
+
+  # combine interior reporting years with exact start/end bounds and interpolate
+  pts <- sort(unique(c(start_year, years[years > start_year & years < end_year], end_year)))
+  vals <- stats::approx(x = years, y = values, xout = pts)$y
+
+  # trapezoidal integration
+  sum(diff(pts) * (utils::head(vals, -1) + utils::tail(vals, -1)) / 2)
+}
+

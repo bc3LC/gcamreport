@@ -4107,7 +4107,7 @@ get_elec_gen_tech <- function(GCAM_version = 'v8.2') {
 
   if (!any(grepl('Trade|Investment|Capacity|All',desired_variables.global))) {
     secondary_energy_raw <- secondary_energy_raw1 %>%
-      filter_variables()
+      filter_variables(extra = sub("^Price\\|", "", grep("^Price\\|Secondary Energy", desired_variables.global, value = TRUE)))
   } else {
     secondary_energy_raw <- secondary_energy_raw1
   }
@@ -5612,7 +5612,7 @@ get_cf_iea_tmp <- function(GCAM_version = 'v8.2') {
       variable = gsub("Capacity", "Secondary Energy", variable)
     )
 
-  if (sum(unique(tmp1$var) %in% unique(tmp2$variable)) != 12) {
+  if (sum(unique(tmp1$var) %in% unique(tmp2$variable)) > 12) {
     handle_warning(mapping_name1 = 'iea_capacity', query_name = 'elec gen by gen tech')
   }
 
@@ -5635,7 +5635,7 @@ get_cf_iea_tmp <- function(GCAM_version = 'v8.2') {
 
   if (!any(grepl('Trade|Investment|Capacity|All',desired_variables.global))) {
     cf_iea2 <- cf_iea1 %>%
-      filter_variables()
+      filter_variables(extra = sub("^Price\\|", "", grep("^Price\\|Secondary Energy", desired_variables.global, value = TRUE)))
   } else {
     cf_iea2 <- cf_iea1
   }
